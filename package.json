@@ -1,0 +1,13 @@
+{
+  "name": "fit-kb",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Make a photo fit an upload limit in the browser",
+  "type": "module",
+  "license": "MIT",
+  "scripts": {
+    "test": "node --test test/fit.test.js",
+    "lint": "node --check site/fit.js && node --check site/app.js",
+    "serve": "python -m http.server 8120 --directory site"
+  }
+}
