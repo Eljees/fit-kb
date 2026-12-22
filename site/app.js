@@ -1,4 +1,4 @@
-import { cropTo, fitInside, fitToLimit, parseLimit } from './fit.js';
+import { cropTo, fitInside, fitToLimit, parseLimit, parseMinimum } from './fit.js';
 
 const $ = (id) => document.getElementById(id);
 let files = [];
@@ -6,6 +6,13 @@ let run = 0;
 let urls = [];
 
 const kb = (n) => (n < 1e6 ? `${(n / 1000).toFixed(n < 1e4 ? 1 : 0)} KB` : `${(n / 1e6).toFixed(2)} MB`);
+
+function clearResults() {
+  urls.forEach(URL.revokeObjectURL);
+  urls = [];
+  $('list').replaceChildren();
+  $('status').textContent = '';
+}
 
 function encoder(bitmap, crop, type) {
   return (w, h, q) =>
@@ -22,7 +29,7 @@ function encoder(bitmap, crop, type) {
     });
 }
 
-async function convert(file, limit, w, h, type) {
+async function convert(file, limit, minBytes, w, h, type) {
   let bitmap;
   try {
     bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' });
@@ -33,7 +40,7 @@ async function convert(file, limit, w, h, type) {
   const size = exact ? { width: w, height: h } : fitInside(bitmap.width, bitmap.height, w, h);
   const crop = exact ? cropTo(bitmap.width, bitmap.height, w, h) : { x: 0, y: 0, width: bitmap.width, height: bitmap.height };
   try {
-    return await fitToLimit(encoder(bitmap, crop, type), { ...size, limit, fixedSize: Boolean(exact) });
+    return await fitToLimit(encoder(bitmap, crop, type), { ...size, limit, minBytes, fixedSize: Boolean(exact) });
   } finally {
     bitmap.close();
   }
@@ -44,9 +51,13 @@ async function update() {
   $('error').textContent = '';
   if (!files.length) return;
   let limit;
+  let minBytes;
   try {
     limit = parseLimit($('limit').value);
+    minBytes = parseMinimum($('minimum').value);
+    if (minBytes > limit) throw new Error('The minimum size cannot exceed the maximum size');
   } catch (e) {
+    clearResults();
     $('error').textContent = e.message;
     return;
   }
@@ -61,7 +72,7 @@ async function update() {
     const info = document.createElement('span');
     text.append(name, info);
     try {
-      const r = await convert(file, limit, Number($('w').value), Number($('h').value), type);
+      const r = await convert(file, limit, minBytes, Number($('w').value), Number($('h').value), type);
       if (me !== run) return fresh.forEach(URL.revokeObjectURL);
       const url = URL.createObjectURL(r.blob);
       fresh.push(url);
@@ -81,7 +92,8 @@ async function update() {
   urls.forEach(URL.revokeObjectURL);
   urls = fresh;
   $('list').replaceChildren(...rows);
-  $('status').textContent = `${fresh.length} of ${files.length} ready, each under ${kb(limit)}`;
+  const sizeRange = minBytes ? `from ${kb(minBytes)} to ${kb(limit)}` : `up to ${kb(limit)}`;
+  $('status').textContent = `${fresh.length} of ${files.length} ready, each ${sizeRange}`;
 }
 
 const add = (list) => {
@@ -97,6 +109,8 @@ addEventListener('drop', (e) => {
 addEventListener('paste', (e) => e.clipboardData.files.length && add(e.clipboardData.files));
 let timer;
 $('opts').addEventListener('input', () => {
+  ++run;
+  clearResults();
   clearTimeout(timer);
   timer = setTimeout(update, 250);
 });
@@ -105,5 +119,7 @@ document.querySelector('.presets').addEventListener('click', (e) => {
   const b = e.target.closest('button');
   if (!b) return;
   $('limit').value = b.textContent;
+  clearTimeout(timer);
+  clearResults();
   update();
 });

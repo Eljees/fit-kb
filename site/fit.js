@@ -1,13 +1,27 @@
 // The search that makes a picture fit a byte limit. No DOM here, so it can be tested in Node.
 
-/** Reads "200", "200 KB", "1.5mb" into bytes. Plain numbers are KB. Forms count 1 KB as 1000 or 1024; we use 1000 to be safe. */
-export function parseLimit(text) {
+function parseSize(text) {
   const m = /^\s*(\d+(?:[.,]\d+)?)\s*(b|kb|k|mb|m)?\s*$/i.exec(String(text));
   if (!m) throw new Error('Write a size such as 200 KB or 1.5 MB');
   const unit = (m[2] || 'kb').toLowerCase();
-  const n = Number(m[1].replace(',', '.')) * (unit === 'b' ? 1 : unit.startsWith('k') ? 1000 : 1e6);
+  const n = Math.floor(Number(m[1].replace(',', '.')) * (unit === 'b' ? 1 : unit.startsWith('k') ? 1000 : 1e6));
+  if (!Number.isSafeInteger(n)) throw new Error('Write a size such as 200 KB or 1.5 MB');
+  return n;
+}
+
+/** Reads "200", "200 KB", "1.5mb" into bytes. Plain numbers are KB (1000 bytes). */
+export function parseLimit(text) {
+  const n = parseSize(text);
   if (n < 1000) throw new Error('The limit must be at least 1 KB');
-  return Math.floor(n);
+  return n;
+}
+
+/** A blank field leaves the minimum unset. */
+export function parseMinimum(text) {
+  if (!String(text).trim()) return 0;
+  const n = parseSize(text);
+  if (n < 1) throw new Error('The minimum size must be at least 1 byte');
+  return n;
 }
 
 /** Largest size inside maxW x maxH with the same shape. Never enlarges. */
@@ -25,38 +39,53 @@ export function cropTo(w, h, outW, outH) {
 }
 
 /**
- * Finds the best-looking encode under `limit` bytes: the highest quality at the largest size,
+ * Finds the best-looking encode between `minBytes` and `limit`: the highest quality at the largest size,
  * and only shrinks the picture when quality would drop below `minQuality`.
  * @param {(width: number, height: number, quality: number) => Promise<{ size: number }>} encode
- * @param {{ width: number, height: number, limit: number, minQuality?: number, fixedSize?: boolean }} o
+ * @param {{ width: number, height: number, limit: number, minBytes?: number, minQuality?: number, fixedSize?: boolean }} o
  */
-export async function fitToLimit(encode, { width, height, limit, minQuality = 0.55, fixedSize = false }) {
+export async function fitToLimit(encode, { width, height, limit, minBytes = 0, minQuality = 0.55, fixedSize = false }) {
+  if (!Number.isSafeInteger(minBytes) || minBytes < 0) throw new Error('The minimum size must be a non-negative number of bytes');
+  if (minBytes > limit) throw new Error('The minimum size cannot exceed the maximum size');
   let scale = 1;
   for (let round = 0; round < 24; round++) {
     const w = Math.max(1, Math.round(width * scale));
     const h = Math.max(1, Math.round(height * scale));
-    const floor = fixedSize ? 0.05 : minQuality;
-    const top = await encode(w, h, 0.95);
-    if (top.size <= limit) return { blob: top, width: w, height: h, quality: 0.95 };
-    const low = await encode(w, h, floor);
+    const result = (blob, quality) => ({ blob, width: w, height: h, quality });
+    let lo = fixedSize ? 0.05 : minQuality;
+    let hi = 0.95;
+    const top = await encode(w, h, hi);
+    let low;
+    if (top.size <= limit) {
+      if (top.size >= minBytes) return result(top, hi);
+      // Only try the encoder's full quality when the usual ceiling is too small.
+      lo = hi;
+      hi = 1;
+      const full = await encode(w, h, hi);
+      if (full.size < minBytes) break;
+      if (full.size <= limit) return result(full, hi);
+      low = top;
+    } else {
+      low = await encode(w, h, lo);
+    }
     if (low.size <= limit) {
-      let best = { blob: low, width: w, height: h, quality: floor };
-      let lo = floor;
-      let hi = 0.95;
+      let best = result(low, lo);
       for (let i = 0; i < 7; i++) {
         const q = (lo + hi) / 2;
         const b = await encode(w, h, q);
         if (b.size <= limit) {
-          best = { blob: b, width: w, height: h, quality: q };
+          best = result(b, q);
           lo = q;
         } else hi = q;
       }
-      return best;
+      if (best.blob.size >= minBytes) return best;
+      if (fixedSize) break;
     }
     if (fixedSize) throw new Error(`${w}x${h} cannot fit in ${Math.round(limit / 1000)} KB. Raise the limit or lower the pixel size.`);
     if (w <= 16 || h <= 16) break;
     // Bytes grow roughly with area, so jump close to the answer.
     scale *= Math.min(0.9, Math.max(0.4, Math.sqrt(limit / low.size)));
   }
+  if (minBytes) throw new Error('This picture could not reach the minimum within the size range. Try a wider range or a different format.');
   throw new Error('This picture cannot be made that small');
 }
