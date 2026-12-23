@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { cropTo, fitInside, fitToLimit, parseLimit } from '../site/fit.js';
+import { cropTo, fitInside, fitToLimit, parseLimit, parseMinimum } from '../site/fit.js';
 
 test('reads limits the way people write them', () => {
   assert.equal(parseLimit('200'), 200000);
@@ -9,6 +9,13 @@ test('reads limits the way people write them', () => {
   assert.equal(parseLimit('5000 b'), 5000);
   assert.throws(() => parseLimit('small'), /Write a size/);
   assert.throws(() => parseLimit('0'), /at least 1 KB/);
+});
+
+test('reads an optional minimum without imposing the maximum field floor', () => {
+  assert.equal(parseMinimum(' '), 0);
+  assert.equal(parseMinimum('20 KB'), 20000);
+  assert.equal(parseMinimum('500 b'), 500);
+  assert.throws(() => parseMinimum('0 b'), /at least 1 byte/);
 });
 
 test('fits and crops without distortion', () => {
@@ -40,4 +47,22 @@ test('exact pixel sizes are never changed', async () => {
   const r = await fitToLimit(fake, { width: 413, height: 531, limit: 30000, fixedSize: true });
   assert.deepEqual([r.width, r.height], [413, 531]);
   await assert.rejects(() => fitToLimit(fake, { width: 4000, height: 4000, limit: 5000, fixedSize: true }), /cannot fit/);
+});
+
+test('finds a size between the limits even above the usual quality ceiling', async () => {
+  const r = await fitToLimit(fake, { width: 300, height: 200, limit: 38000, minBytes: 37000, fixedSize: true });
+  assert.ok(r.blob.size >= 37000 && r.blob.size <= 38000);
+  assert.deepEqual([r.width, r.height], [300, 200]);
+});
+
+test('a range includes both boundaries', async () => {
+  const { size } = await fake(300, 200, 0.95);
+  const r = await fitToLimit(fake, { width: 300, height: 200, limit: size, minBytes: size });
+  assert.equal(r.blob.size, size);
+  assert.equal(r.quality, 0.95);
+});
+
+test('rejects a reversed range or a photo too small even at top quality', async () => {
+  await assert.rejects(() => fitToLimit(fake, { width: 100, height: 100, limit: 20000, minBytes: 25000 }), /minimum.*maximum/i);
+  await assert.rejects(() => fitToLimit(fake, { width: 100, height: 100, limit: 50000, minBytes: 20000 }), /minimum/i);
 });
